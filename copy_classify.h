@@ -2,7 +2,9 @@
 #include <utility>
 #include <tuple>
 #include <ranges>
+#include <iterator>
 #include <concepts>
+#include <functional>
 #include <type_traits>
 namespace Yc
 {
@@ -30,34 +32,17 @@ namespace Yc
 
         namespace details
         {
-            template<size_t IDX, class T, class... Args>
-            struct nth_type
-            {
-                using type = nth_type<IDX - 1, Args...>::type;
-            };
-
-            template<class T, class... Args>
-            struct nth_type<0, T, Args...>
-            {
-                using type = T;
-            };
-
-            template<size_t IDX, class... Args>
-            using nth_type_t = nth_type<IDX, Args...>::type;
+            template<class... Args>
+            using classify_outs_seq = std::make_index_sequence<(sizeof...(Args) + 1) / 2>;
 
             template<class I, class... Args>
             struct copy_classify_ret
             {
-                static auto helper()
-                {
-                    return
-                        []<size_t... idx>(std::index_sequence<idx...>)
-                    {
-                        return (copy_classify_result<I, nth_type_t<2 * idx, Args...>...>*)nullptr;
-                    }(std::make_index_sequence<sizeof...(Args) / 2 + sizeof...(Args) % 2>{});
-                }
+                template<size_t... Idx>
+                static auto helper(std::index_sequence<Idx...>)
+                    -> copy_classify_result<I, std::tuple_element_t<2 * Idx, std::tuple<Args...>>...>;
 
-                using type = std::remove_cvref_t<decltype(*helper())>;
+                using type = decltype(helper(classify_outs_seq<Args...>{}));
             };
             template<class I, class... Args>
             using copy_classify_ret_t = copy_classify_ret<I, Args...>::type;
@@ -69,63 +54,41 @@ namespace Yc
             constexpr details::copy_classify_ret_t<I, Args...> operator()(I first, S last, Args... args)const
             {
                 auto tup = std::tie(args...);
+                auto copy_to = [&](auto& out)
+                {
+                    *out = *first;
+                    ++out;
+                    return true;
+                };
+                auto try_out = [&]<size_t IDX>()
+                {
+                    if constexpr (IDX + 1 == sizeof...(Args))
+                    {
+                        return copy_to(std::get<IDX>(tup));
+                    }
+                    else
+                    {
+                        return std::invoke(std::get<IDX + 1>(tup), *first) && copy_to(std::get<IDX>(tup));
+                    }
+                };
                 for (; first != last; ++first)
                 {
-                    auto op = [&] <size_t IDX> ()
+                    [&]<size_t... Idx>(std::index_sequence<Idx...>)
                     {
-                        if constexpr (IDX == sizeof...(args) - 1)
-                        {
-                            *std::get<IDX>(tup) = *first;
-                            ++std::get<IDX>(tup);
-                            return false;
-                        }
-                        else
-                        {
-                            if (std::invoke(std::get<IDX + 1>(tup), *first))
-                            {
-                                *std::get<IDX>(tup) = *first;
-                                ++std::get<IDX>(tup);
-                                return false;
-                            }
-                            else
-                            {
-                                return true;
-                            }
-                        }
-                    };
-                    [&] <size_t... Idx>(std::index_sequence<Idx...>)
-                    {
-                        (op.template operator() < 2 * Idx > () && ...);
-                    }(std::make_index_sequence<sizeof...(args) / 2 + sizeof...(args) % 2>{});
+                        (try_out.template operator()<2 * Idx>() || ...);
+                    }(details::classify_outs_seq<Args...>{});
                 }
-                return[&]<size_t... Idx>(std::index_sequence<Idx...>) -> details::copy_classify_ret_t<I, Args...>
+                return [&]<size_t... Idx>(std::index_sequence<Idx...>) -> details::copy_classify_ret_t<I, Args...>
                 {
-                    return details::copy_classify_ret_t<I, Args...>{std::move(first), { std::move(std::get<2 * Idx>(tup))... }};
-                }(std::make_index_sequence<sizeof...(args) / 2 + sizeof...(args) % 2>{});
+                    return { std::move(first), { std::move(std::get<2 * Idx>(tup))... } };
+                }(details::classify_outs_seq<Args...>{});
             }
 
             template <std::ranges::input_range R, class... Args>
             constexpr details::copy_classify_ret_t<std::ranges::borrowed_iterator_t<R>, Args...> operator()(R&& r, Args... args)const
             {
-                auto tup = std::tie(args...);
-                auto op = [&]<size_t I>() -> decltype(auto)
-                {
-                    if constexpr (I % 2 == 0)
-                    {
-                        return std::move(std::get<I>(tup));
-                    }
-                    else
-                    {
-                        return std::ref(std::get<I>(tup));
-                    }
-                };
-                auto& rf = *this;
-                return[&]<size_t... IDX>(std::index_sequence<IDX...>)
-                {
-                    return rf(std::ranges::begin(r), std::ranges::end(r), op.template operator() < IDX > ()...);
-                }(std::make_index_sequence<sizeof...(args)>{});
+                return (*this)(std::ranges::begin(r), std::ranges::end(r), std::move(args)...);
             }
-
         };
 
         inline constexpr copy_classify_fn copy_classify;
