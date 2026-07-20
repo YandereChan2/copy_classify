@@ -6,6 +6,9 @@
 #include <concepts>
 #include <functional>
 #include <type_traits>
+
+#include "copy_classify/arg_requires.h"
+
 namespace Yc
 {
     namespace ranges
@@ -51,6 +54,7 @@ namespace Yc
         struct copy_classify_fn
         {
             template <std::input_iterator I, std::sentinel_for<I> S, class... Args>
+                requires details::copy_classify_args<I, Args...>
             constexpr details::copy_classify_ret_t<I, Args...> operator()(I first, S last, Args... args)const
             {
                 auto tup = std::tie(args...);
@@ -85,6 +89,7 @@ namespace Yc
             }
 
             template <std::ranges::input_range R, class... Args>
+                requires details::copy_classify_args<std::ranges::iterator_t<R>, Args...>
             constexpr details::copy_classify_ret_t<std::ranges::borrowed_iterator_t<R>, Args...> operator()(R&& r, Args... args)const
             {
                 return (*this)(std::ranges::begin(r), std::ranges::end(r), std::move(args)...);
